@@ -3,6 +3,8 @@ import { ImageResponse } from "next/og";
 import { supabase } from "@/lib/supabase";
 import { waitUntil } from "@vercel/functions";
 
+export const maxDuration = 300;
+
 function isAuthorized(req: NextRequest): boolean {
   const authHeader = req.headers.get("authorization");
   const cronSecret = process.env.CRON_SECRET;
@@ -630,6 +632,21 @@ Rispondi SOLO con questo JSON (nessun testo prima o dopo, nessun \`\`\`json):
 export async function GET(req: NextRequest) {
   if (!isAuthorized(req)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  // Anti-doppione: più trigger (Vercel + cron-job.org) fanno da backup l'uno all'altro.
+  // Se oggi esiste già una bozza, non ne genera un'altra. ?force=1 per test manuali.
+  if (req.nextUrl.searchParams.get("force") !== "1") {
+    const startOfDay = new Date();
+    startOfDay.setUTCHours(0, 0, 0, 0);
+    const { count } = await supabase
+      .from("posts")
+      .select("id", { count: "exact", head: true })
+      .gte("created_at", startOfDay.toISOString());
+    if (count && count > 0) {
+      console.log("[blog-cron] Articolo di oggi già presente, salto");
+      return NextResponse.json({ ok: true, skipped: "già generato oggi" });
+    }
   }
 
   waitUntil(generateArticle());
