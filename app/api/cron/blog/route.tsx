@@ -137,11 +137,41 @@ async function fetchUnsplashImage(query: string): Promise<string | null> {
   }
 }
 
+// Avvisa Stefano via email quando la generazione fallisce (altrimenti l'errore resta solo nei log Vercel)
+async function notifyFailure(reason: string) {
+  const resendKey = process.env.RESEND_API_KEY;
+  if (!resendKey) return;
+  const fromEmail = process.env.FROM_EMAIL ?? "onboarding@resend.dev";
+  const safe = reason.slice(0, 1500).replace(/</g, "&lt;");
+  try {
+    await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        from: `Consulenza Pizzaiolo <${fromEmail}>`,
+        to: ["porroste80@gmail.com"],
+        subject: "⚠️ Articolo blog NON generato",
+        html: `<p>La generazione automatica dell'articolo blog è fallita.</p><p><strong>Motivo:</strong></p><pre style="white-space:pre-wrap">${safe}</pre><p>Controlla <code>ANTHROPIC_API_KEY</code> e i log di Vercel (<code>/api/cron/blog</code>). Per riprovare: <code>/api/cron/blog?force=1</code> con header x-admin-password.</p>`,
+      }),
+    });
+  } catch (e) {
+    console.error("[blog-cron] Invio mail di errore fallito:", e);
+  }
+}
+
 async function generateArticle() {
   try {
-    return await _generateArticle();
+    const res = await _generateArticle();
+    // I rami di errore restituiscono una NextResponse con status >= 400
+    if (res instanceof NextResponse && res.status >= 400) {
+      const body = await res.text();
+      console.error("[blog-cron] Generazione fallita:", body);
+      await notifyFailure(body);
+    }
+    return res;
   } catch (e) {
     console.error("[blog-cron] FATAL ERROR in generateArticle:", e);
+    await notifyFailure(e instanceof Error ? e.message : String(e));
   }
 }
 
